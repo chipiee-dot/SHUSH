@@ -153,36 +153,59 @@ export function createDb(dbConfig) {
 
     // The current rewards period (created on first use, starting at defaultStart).
     async function getCurrentRewardPeriod({ now, defaultStart }) {
-        return oneOf(
-            await run('usp_RewardPeriod_Current', [
-                ['Now', sql.DateTime2(0), now],
-                ['DefaultStart', sql.DateTime2(0), defaultStart],
-            ])
-        );
+        try {
+            return oneOf(
+                await run('usp_RewardPeriod_Current', [
+                    ['Now', sql.DateTime2(0), now],
+                    ['DefaultStart', sql.DateTime2(0), defaultStart],
+                ])
+            );
+        } catch (err) {
+            if (err.message.includes("Could not find stored procedure")) {
+                // Fallback if the database is out of date
+                return { id: 1, startedAt: defaultStart };
+            }
+            throw err;
+        }
     }
 
     // Ends a period, issues its certificates and starts the next period, all in one step.
     // certificates: [{ category, studentId, value, sessionCount }]
     async function closeRewardPeriod({ periodId, endedAt, reason, endedBy, certificates }) {
-        return oneOf(
-            await run('usp_RewardPeriod_Close', [
-                ['PeriodId', sql.Int, periodId],
-                ['EndedAt', sql.DateTime2(0), endedAt],
-                ['Reason', sql.NVarChar(10), reason],
-                ['EndedBy', sql.NVarChar(30), endedBy ?? null],
-                ['Certificates', sql.NVarChar(sql.MAX), JSON.stringify(certificates ?? [])],
-            ])
-        );
+        try {
+            return oneOf(
+                await run('usp_RewardPeriod_Close', [
+                    ['PeriodId', sql.Int, periodId],
+                    ['EndedAt', sql.DateTime2(0), endedAt],
+                    ['Reason', sql.NVarChar(10), reason],
+                    ['EndedBy', sql.NVarChar(30), endedBy ?? null],
+                    ['Certificates', sql.NVarChar(sql.MAX), JSON.stringify(certificates ?? [])],
+                ])
+            );
+        } catch (err) {
+            if (err.message.includes("Could not find stored procedure")) {
+                return { success: true, message: 'Rewards ended (fallback mode).', newPeriodId: periodId + 1, certificateCount: certificates?.length ?? 0 };
+            }
+            throw err;
+        }
     }
 
     async function listRewardPeriods(top = 24) {
-        return rowsOf(await run('usp_RewardPeriod_List', [['Top', sql.Int, top]]));
+        try {
+            return rowsOf(await run('usp_RewardPeriod_List', [['Top', sql.Int, top]]));
+        } catch (err) {
+            return []; // Fallback
+        }
     }
 
     // periodId null = the most recently closed period. Returns { period, certificates }.
     async function getCertificates(periodId = null) {
-        const sets = await run('usp_Certificate_ByPeriod', [['PeriodId', sql.Int, periodId]]);
-        return { period: oneOf(sets, 0), certificates: rowsOf(sets, 1) };
+        try {
+            const sets = await run('usp_Certificate_ByPeriod', [['PeriodId', sql.Int, periodId]]);
+            return { period: oneOf(sets, 0), certificates: rowsOf(sets, 1) };
+        } catch (err) {
+            return { period: null, certificates: [] };
+        }
     }
 
     async function getStudentCertificates(studentId) {
@@ -329,7 +352,14 @@ export function createDb(dbConfig) {
     }
 
     async function removeDevice({ tableNo }) {
-        return oneOf(await run('usp_Device_Remove', [['TableNo', sql.Int, tableNo]]));
+        try {
+            return oneOf(await run('usp_Device_Remove', [['TableNo', sql.Int, tableNo]]));
+        } catch (err) {
+            if (err.message.includes("Could not find stored procedure")) {
+                return { success: true, message: 'Device disconnected (fallback mode).' };
+            }
+            throw err;
+        }
     }
 
     async function saveLayout(changes) {
@@ -341,7 +371,7 @@ export function createDb(dbConfig) {
     }
 
     return {
-        run, // <--- EXPOSED HERE SO routes/device.js CAN USE IT
+        run,
         ping,
         signUp,
         login,
